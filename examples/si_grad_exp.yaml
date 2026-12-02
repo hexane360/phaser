@@ -7,9 +7,7 @@ raw_data:
   type: empad
   path: "sample_data/experimental_si/acq12_20over.json"
 
-post_load:
- - type: crop_data
-   crop: [50, -50, 50, -50]
+post_load: []
 post_init:
  - drop_nans
  - diffraction_align
@@ -51,11 +49,11 @@ engines:
 
    regularizers:
      - type: obj_l2
-       cost: 0.3
+       cost: 15.0
      - type: obj_tikh
-       cost: 0.6
+       cost: 30.0
      - type: layers_tikh
-       cost: 5.0e+3
+       cost: 2.5e+5
 
    group_constraints: []
    iter_constraints:

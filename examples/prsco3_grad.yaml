@@ -46,11 +46,11 @@ engines:
 
    regularizers:
      - type: obj_l2
-       cost: 0.4
+       cost: 12.8
      - type: obj_tikh
-       cost: 0.2
+       cost: 6.4
      - type: layers_tikh
-       cost: 5.0e+2
+       cost: 1.6e+4
 
    group_constraints: []
    iter_constraints:
@@ -98,11 +98,11 @@ engines:
 
    regularizers:
      - type: obj_l2
-       cost: 0.15
+       cost: 4.8
      - type: obj_tikh
-       cost: 1.0
+       cost: 32.0
      - type: layers_tikh
-       cost: 5.0e+2
+       cost: 1.6e+4
 
    group_constraints: []
    iter_constraints:

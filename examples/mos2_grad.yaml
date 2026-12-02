@@ -40,9 +40,9 @@ engines:
 
    regularizers:
      - type: obj_l2
-       cost: 1.0
+       cost: 32.0
      - type: obj_tikh
-       cost: 5.0
+       cost: 160.0
 
    iter_constraints:
      - type: limit_probe_support
