@@ -490,7 +490,7 @@ class LayersTikhonov:
 class ProbePhaseTikhonov:
     r"""Tikhonov cost on the phase of the probe's Fourier transform, $\lambda \sum (|\partial_y \phi|^2 + |\partial_x \phi|^2)$.
 
-    Not scaled by group fraction.
+    Scaled by group size.
     """
 
     def __init__(self, args: None, props: CostRegularizerProps):
@@ -514,7 +514,8 @@ class ProbePhaseTikhonov:
             xp.sum(abs2(xp.diff(phase, axis=-1))) +
             xp.sum(abs2(xp.diff(phase, axis=-2)))
         )
-        cost_scale = 1.0
+        # scale cost by number of positions in the group
+        cost_scale = group.shape[-1]
 
         return (cost * cost_scale * self.cost, state)
 
@@ -522,7 +523,7 @@ class ProbePhaseTikhonov:
 class ProbeRecipTikhonov:
     r"""Tikhonov cost on the probe's Fourier transform, $\lambda \sum (|\partial_y \tilde{P}|^2 + |\partial_x \tilde{P}|^2)$, with $\tilde{P} = \mathcal{F}[P]$.
 
-    Not scaled by group fraction.
+    Scaled by group size.
     """
 
     def __init__(self, args: None, props: CostRegularizerProps):
@@ -545,7 +546,8 @@ class ProbeRecipTikhonov:
             xp.sum(abs2(xp.diff(probe_recip, axis=-1))) +
             xp.sum(abs2(xp.diff(probe_recip, axis=-2)))
         )
-        cost_scale = 1.0
+        # scale cost by number of positions in the group
+        cost_scale = group.shape[-1]
 
         return (cost * cost_scale * self.cost, state)
 
@@ -553,7 +555,7 @@ class ProbeRecipTikhonov:
 class ProbeRecipTotalVariation:
     r"""Isotropic total-variation cost on the probe's Fourier transform.
 
-    Not scaled by group fraction.
+    Scaled by group size.
     """
 
     def __init__(self, args: None, props: TVRegularizerProps):
@@ -575,7 +577,8 @@ class ProbeRecipTotalVariation:
 
         g_y, g_x = img_grad(probe_recip)
         cost = xp.sum(xp.sqrt(abs2(g_y) + abs2(g_x) + self.eps))
-        cost_scale = 1.0
+        # scale cost by number of positions in the group
+        cost_scale = group.shape[-1]
 
         return (cost * cost_scale * self.cost, state)
 

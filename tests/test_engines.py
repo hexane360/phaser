@@ -142,28 +142,98 @@ def test_gradient_mtf():
     assert numpy.all(numpy.isfinite(numpy.asarray(state_mtf_bare.progress['detector_loss'].values)))
 
 
-@pytest.mark.jax
-def test_gradient_group_indexing():
-    try:
-        get_backend_module('jax')
-    except ValueError as e:
-        pytest.skip(str(e))
-
+def test_gradient_extract_insert_vars():
     from phaser.engines.gradient.run import extract_vars, insert_vars
 
     flat = numpy.arange(32.).reshape(16, 2)
     scan = ScanState(flat, flat + 100., flat * 0.01)
-    group = numpy.array([[1, 3, 5, 7]])
 
-    (vars, stripped) = extract_vars(make_recons_state(scan), {'positions'}, group)
-    assert_array_equal(vars['positions'], flat[[1, 3, 5, 7]])
+    (vars, stripped) = extract_vars(make_recons_state(scan), {'positions'})
+    assert_array_equal(vars['positions'], flat)
+    assert stripped.scan.data is None
 
-    grouped = insert_vars(vars, stripped, group)
+    restored = insert_vars(vars, stripped)
 
-    # `initial` and `tilt` are indexed alongside `data`
-    assert_array_equal(grouped.scan.data, flat[[1, 3, 5, 7]])
-    assert_array_equal(grouped.scan.initial, flat[[1, 3, 5, 7]] + 100.)
-    assert_array_equal(grouped.scan.tilt, flat[[1, 3, 5, 7]] * 0.01)
+    # variables are extracted whole, and other per-position fields are untouched
+    assert_array_equal(restored.scan.data, flat)
+    assert_array_equal(restored.scan.initial, flat + 100.)
+    assert_array_equal(restored.scan.tilt, flat * 0.01)
+
+
+@with_backends('jax', 'torch')
+def test_gradient_grouping_invariance(backend: str):
+    # at a fixed state, losses and gradients summed over groups shouldn't depend on the grouping
+    from phaser.engines.common.noise_models import PoissonNoiseModel
+    from phaser.engines.common.regularizers import LayersTikhonov, ObjL2, ObjTikhonov, ProbePhaseTikhonov
+    from phaser.engines.common.simulation import make_propagators
+    from phaser.engines.gradient.run import SolverStates, extract_vars, run_model
+    from phaser.hooks.regularization import CostRegularizerProps
+    from phaser.plan import PoissonNoisePlan
+    from phaser.state import IterState, ObjectState, ProbeState, ReconsState
+    from phaser.utils import tree
+    from phaser.utils.num import cast_array_module, to_numpy
+    from phaser.utils.object import ObjectSampling
+
+    try:
+        xp = cast_array_module(get_backend_module(backend))
+    except ValueError as e:
+        pytest.skip(str(e))
+
+    rng = numpy.random.default_rng(728)
+    scan_shape = (15, 18)
+    n_pos = scan_shape[0] * scan_shape[1]
+
+    def cnoise(*shape: int) -> numpy.ndarray:
+        return (rng.normal(size=shape) + 1.j * rng.normal(size=shape)).astype(numpy.complex64)
+
+    positions = rng.uniform(-0.38, 0.38, (*scan_shape, 2)).astype(numpy.float32)
+    state = ReconsState(
+        iter=IterState.empty(), wavelength=0.0197,
+        probe=ProbeState(Sampling((8, 8), sampling=(0.25, 0.25)), cnoise(2, 8, 8)),
+        object=ObjectState(
+            ObjectSampling((16, 16), (0.25, 0.25)), 1.0 + 0.08 * cnoise(3, 16, 16),
+            numpy.full((3,), 10.0, dtype=numpy.float32),
+        ),
+        scan=ScanState(positions, positions.copy(), rng.uniform(-1.0, 1.0, (*scan_shape, 2)).astype(numpy.float32)),
+    ).to_xp(xp)
+    patterns = rng.uniform(0.0, 10.0, (*scan_shape, 8, 8)).astype(numpy.float32)
+    mask = xp.asarray(rng.uniform(0.0, 1.0, (8, 8)).astype(numpy.float32))
+
+    props = make_propagators(state, 0.8)
+    noise_model = PoissonNoiseModel(None, PoissonNoisePlan(eps=0.1))
+    regularizers = (
+        ObjL2(None, CostRegularizerProps(cost=0.2)),
+        ObjTikhonov(None, CostRegularizerProps(cost=0.3)),
+        LayersTikhonov(None, CostRegularizerProps(cost=5.0)),
+        ProbePhaseTikhonov(None, CostRegularizerProps(cost=0.01)),
+    )
+    keys = ('detector_loss', *(reg.name() for reg in regularizers))
+    (vars, rest) = extract_vars(state, {'object', 'probe', 'positions', 'tilt'})
+
+    def summed(group_size: int) -> t.Tuple[numpy.ndarray, t.Dict[str, numpy.ndarray]]:
+        losses = numpy.zeros(len(keys))
+        grads: t.Dict[str, numpy.ndarray] = {k: numpy.zeros_like(to_numpy(v)) for (k, v) in vars.items()}
+
+        for start in range(0, n_pos, group_size):
+            idx = numpy.unravel_index(numpy.arange(start, min(start + group_size, n_pos)), scan_shape)
+            (grad, (_, group_losses)) = tree.grad(run_model, has_aux=True, xp=xp)(
+                vars, rest, xp.asarray(numpy.stack(idx)), props, None, xp.asarray(patterns[idx]), mask,
+                noise_model, regularizers, SolverStates(None, [], [None] * len(regularizers), []),
+                xp, numpy.float32, 1,
+            )
+            losses += [float(group_losses[k]) for k in keys]
+            for (k, v) in grad.items():
+                grads[k] += to_numpy(v)
+
+        return (losses, grads)
+
+    (ref_losses, ref_grads) = summed(n_pos)
+    # uneven final group
+    (losses, grads) = summed(64)
+
+    numpy.testing.assert_allclose(losses, ref_losses, rtol=1e-5)
+    for k in ref_grads:
+        assert numpy.linalg.norm(grads[k] - ref_grads[k]) <= 1e-4 * numpy.linalg.norm(ref_grads[k]), k
 
 
 _ENGINE_CONFIGS: t.Dict[str, t.Dict[str, t.Any]] = {

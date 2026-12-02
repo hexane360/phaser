@@ -21,7 +21,6 @@ from phaser.utils.num import (
     Float,
     abs2,
     assert_dtype,
-    at,
     cast_array_module,
     checkpoint,
     fft2,
@@ -52,8 +51,6 @@ logger = logging.getLogger(__name__)
 
 # variables whose gradients are accumulated across groups, then solved once per iteration
 _PER_ITER_REAL_VARS: t.FrozenSet[ReconsVar] = frozenset({'positions', 'tilt'})
-# keys to paths which should be sliced with the group
-_PER_ITER_PATHS: t.FrozenSet[str] = frozenset({'initial'}) | _PER_ITER_REAL_VARS
 # variables a per-iteration solver can handle
 _PER_ITER_VARS: t.FrozenSet[ReconsVar] = _PER_ITER_REAL_VARS | SYNTHETIC_VARS
 
@@ -110,7 +107,6 @@ _PATH_MAP: t.Dict[t.Tuple[str, ...], str] = {
     ('probe', 'data'): 'probe',
     ('scan', 'data'): 'positions',
     ('scan', 'tilt'): 'tilt',
-    ('scan', 'initial'): 'initial',  # not a solver variable, but need to apply group indexing
 }
 
 
@@ -118,10 +114,8 @@ def _normalize_path(path: t.Tuple[tree.GetAttrKey, ...]) -> t.Tuple[str, ...]:
     return tuple(p.name for p in path)
 
 
-def extract_vars(state: ReconsState, vars: t.AbstractSet[ReconsVar], group: t.Optional[NDArray[numpy.integer]] = None) -> t.Tuple[t.Dict[ReconsVar, t.Any], ReconsState]:
+def extract_vars(state: ReconsState, vars: t.AbstractSet[ReconsVar]) -> t.Tuple[t.Dict[ReconsVar, t.Any], ReconsState]:
     """Split `vars` out of `state`.
-
-    Per-position variables (`positions`, `tilt`) are indexed by `group` if given.
 
     Returns:
         The extracted variables, and `state` with those leaves replaced by `None`.
@@ -130,7 +124,7 @@ def extract_vars(state: ReconsState, vars: t.AbstractSet[ReconsVar], group: t.Op
 
     def f(path: t.Tuple[tree.GetAttrKey, ...], val: t.Any):
         if (var := _PATH_MAP.get(_normalize_path(path))) and var in vars:
-            d[var] = val[tuple(group)] if var in _PER_ITER_REAL_VARS and group is not None else val
+            d[var] = val
             return None
         return val
 
@@ -144,17 +138,11 @@ def extract_params(state: ReconsState, vars: t.AbstractSet[ReconsVar]) -> t.Dict
     return {var: params[source_var(var)] for var in vars}
 
 
-def insert_vars(vars: t.Dict[ReconsVar, t.Any], state: ReconsState, group: t.Optional[NDArray[numpy.integer]] = None) -> ReconsState:
-    """Return `state` with `vars` substituted in.
-
-    Per-position entries of `state` not in `vars` are indexed by `group` if given.
-    """
+def insert_vars(vars: t.Dict[ReconsVar, t.Any], state: ReconsState) -> ReconsState:
+    """Return `state` with `vars` substituted in."""
     def f(path: t.Tuple[tree.GetAttrKey, ...], val: t.Any):
-        if (var := _PATH_MAP.get(_normalize_path(path))):
-            if var in vars:
-                return vars[var]
-            if var in _PER_ITER_PATHS and val is not None and group is not None:
-                return val[tuple(group)]
+        if (var := _PATH_MAP.get(_normalize_path(path))) and var in vars:
+            return vars[var]
         return val
 
     return tree.map_with_path(f, state, is_leaf=lambda x: x is None)
@@ -504,13 +492,13 @@ def run_group(
 ) -> t.Tuple[ReconsState, t.Dict[str, numpy.floating], t.Dict[ReconsVar, t.Any], SolverStates]:
     """Compute gradients for one group and apply per-group solvers and constraints.
 
-    Gradients of per-iteration variables are written into `iter_grads`; losses are added to `losses`.
+    Gradients of per-iteration variables are added to `iter_grads`; losses are added to `losses`.
     """
     xp = cast_array_module(xp)
     group_patterns = resolve_patterns(group_patterns)
 
     (grad, (solver_states, group_losses)) = tree.grad(run_model, has_aux=True, xp=xp, sign=-1)(
-        *extract_vars(state, vars, group),
+        *extract_vars(state, vars),
         group=group, props=props, mtf=mtf, group_patterns=group_patterns, pattern_mask=pattern_mask,
         noise_model=noise_model, regularizers=regularizers, solver_states=solver_states,
         xp=xp, dtype=dtype, jit_unroll_slices=jit_unroll_slices
@@ -524,8 +512,8 @@ def run_group(
             dtype=dtype
         )
 
-    # update iter grads at group
-    iter_grads = tree.map(lambda v1, v2: at(v1, tuple(group)).set(v2), iter_grads, filter_vars(grad, vars & _PER_ITER_REAL_VARS))
+    # accumulate iter grads (zero outside the group)
+    iter_grads = tree.map(xp.add, iter_grads, filter_vars(grad, vars & _PER_ITER_REAL_VARS))
 
     for (sol_i, solver) in enumerate(group_solvers):
         solver_grads = filter_vars(grad, solver.params)
@@ -567,9 +555,9 @@ def run_model(
 ) -> t.Tuple[Float, t.Tuple[SolverStates, t.Dict[str, Float]]]:
     """Return the total loss of a group for `vars`, with `(solver_states, losses)` as auxiliary output."""
     # apply vars to simulation
-    sim = insert_vars(vars, sim, group)
-    group_scan = sim.scan.data
-    group_tilts = sim.scan.tilt
+    sim = insert_vars(vars, sim)
+    group_scan = sim.scan.data[tuple(group)]
+    group_tilts = sim.scan.tilt[tuple(group)] if sim.scan.tilt is not None else None
 
     (ky, kx) = sim.probe.sampling.recip_grid(dtype=dtype, xp=xp)
     xp = get_array_module(sim.probe.data)
