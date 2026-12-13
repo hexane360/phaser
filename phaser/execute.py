@@ -484,7 +484,8 @@ def prepare_for_engine(patterns: Patterns, state: ReconsState, xp: t.Any, engine
         logging.info(f"Resampling probe and patterns to shape {new_sampling.shape}...")
         state.probe.data = state.probe.sampling.resample(state.probe.data, new_sampling)
         # also resample patterns
-        patterns.patterns = state.probe.sampling.resample_recip(patterns.patterns, new_sampling)
+        rescale_factor = numpy.prod(state.probe.sampling.extent / new_sampling.extent).astype(patterns.patterns.dtype)
+        patterns.patterns = state.probe.sampling.resample_recip(patterns.patterns, new_sampling) * rescale_factor
         # and pattern mask
         patterns.pattern_mask = state.probe.sampling.resample_recip(patterns.pattern_mask, new_sampling)
 

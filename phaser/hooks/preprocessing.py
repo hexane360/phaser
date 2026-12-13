@@ -26,6 +26,7 @@ from . import (
     PoissonProps,
     PostInitArgs,
     RawData,
+    ResizeProps,
     ScaleProps,
     SetDetectorMaskProps,
 )
@@ -269,5 +270,63 @@ def diffraction_align(args: PostInitArgs, props: t.Any = None) -> t.Tuple[Patter
 
     # fftshift mask as well
     patterns.pattern_mask = bilinear_shift(patterns.pattern_mask)
+
+    return (patterns, state)
+
+
+def resize_post_load(raw_data: RawData, props: ResizeProps) -> RawData:
+    resize_factor = numpy.array(props.box_resize_factor if props.box_resize_factor is not None else [1., 1.])
+    samp = raw_data['sampling']
+    new_samp = Sampling(
+        props.sim_shape, extent=samp.extent * resize_factor
+    )
+
+    logging.info(f"Resampling simulation to shape {new_samp.shape}, sampling {new_samp.sampling}")
+
+    if numpy.any(new_samp.sampling > samp.sampling):
+        logging.warning("'resize' preprocessing will crop in reciprocal space")
+    if numpy.any(new_samp.extent < samp.extent):
+        logging.warning("'resize' preprocessing will crop in real space")
+
+    raw_data['patterns'] = samp.resample_recip(raw_data['patterns'], new_samp) / numpy.prod(resize_factor).astype(raw_data['patterns'].dtype)
+    raw_data['mask'] = samp.resample_recip(raw_data['mask'], new_samp)
+    raw_data['sampling'] = new_samp
+    return {**raw_data}
+
+
+def resize_post_init(args: PostInitArgs, props: ResizeProps) -> t.Tuple[Patterns, ReconsState]:
+    patterns, state = args['data'], args['state']
+
+    resize_factor = numpy.array(props.box_resize_factor if props.box_resize_factor is not None else [1., 1.])
+    samp = args['state'].probe.sampling
+    new_samp = Sampling(
+        props.sim_shape, extent=samp.extent * resize_factor
+    )
+
+    logging.info(f"Resampling simulation to shape {new_samp.shape}, sampling {list(map(float, new_samp.sampling))}")
+
+    if numpy.any(new_samp.sampling > samp.sampling):
+        logging.warning("'resize' preprocessing will crop in reciprocal space")
+    if numpy.any(new_samp.extent < samp.extent):
+        logging.warning("'resize' preprocessing will crop in real space")
+
+    patterns.patterns = samp.resample_recip(patterns.patterns, new_samp) / numpy.prod(resize_factor).astype(patterns.patterns.dtype)
+    patterns.pattern_mask = samp.resample_recip(patterns.pattern_mask, new_samp)
+    state.probe.data = state.probe.sampling.resample(state.probe.data, new_samp)
+    state.probe.sampling = new_samp
+
+    obj_sampling = state.object.sampling
+
+    if not numpy.allclose(new_samp.sampling, state.object.sampling.sampling):
+        logging.info(f"Resampling object to pixel size {list(map(float, state.probe.sampling.sampling))}...")
+        obj_sampling = state.object.sampling.with_sampling(new_samp.sampling)
+
+    obj_sampling_pad = obj_sampling.expand_to_scan(
+        state.scan.data, state.probe.sampling.extent / 2. + 2. * state.probe.sampling.sampling
+    )
+
+    if obj_sampling_pad != state.object.sampling:
+        state.object.data = state.object.sampling.resample(state.object.data, obj_sampling_pad)
+        state.object.sampling = obj_sampling_pad
 
     return (patterns, state)

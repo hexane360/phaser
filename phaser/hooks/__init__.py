@@ -356,6 +356,19 @@ class SetDetectorMaskProps(Dataclass):
     """Whether to invert detector mask"""
 
 
+class ResizeProps(Dataclass):
+    """Properties for resizing simulation"""
+
+    sim_shape: tuple[int, int]
+    """Simulation shape `(ny, nx)` to resize simulation to"""
+    box_resize_factor: tuple[float, float] | None = None
+    """
+    Factor to scale real-space box size to.
+
+    If not specified, defaults to (1., 1.) (i.e. a pure resample in real space, a pure pad/crop in reciprocal space).
+    """
+
+
 class PostLoadHook(Hook[RawData, RawData]):
     """Hook that modifies raw data after loading."""
 
@@ -367,6 +380,7 @@ class PostLoadHook(Hook[RawData, RawData]):
         'bin': ('phaser.hooks.preprocessing:bin_patterns', BinProps),
         'apply_mtf': ('phaser.hooks.preprocessing:apply_mtf', ApplyMtfProps),
         'set_mask': ('phaser.hooks.preprocessing:set_detector_mask', SetDetectorMaskProps),
+        'resize': ('phaser.hooks.preprocessing:resize_post_load', ResizeProps),
     }
 
 
@@ -376,6 +390,7 @@ class PostInitHook(Hook[PostInitArgs, tuple['Patterns', 'ReconsState']]):
     known: t.ClassVar = {
         'drop_nans': ('phaser.hooks.preprocessing:drop_nan_patterns', DropNanProps),
         'diffraction_align': ('phaser.hooks.preprocessing:diffraction_align', DiffractionAlignProps),
+        'resize': ('phaser.hooks.preprocessing:resize_post_init', ResizeProps),
     }
 
 
